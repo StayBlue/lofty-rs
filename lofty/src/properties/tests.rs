@@ -342,6 +342,41 @@ fn aac_properties() {
 }
 
 #[test_log::test]
+fn aac_layout_change_properties() {
+	// 1s of stereo at 128 kbps, followed by 1s of mono at 48 kbps, encoded separately and joined:
+	//
+	// ffmpeg -i stereo.wav -c:a aac -b:a 128k a.aac
+	// ffmpeg -i mono.wav -c:a aac -b:a 48k b.aac
+	// cat a.aac b.aac > out.aac
+	//
+	// Both halves have 45 frames, so the actual duration is 90 * 1024 samples / 44100 Hz = 2090ms. The
+	// duration is estimated from the average bitrate of the frames, which is slightly off.
+	// FFmpeg estimates 1.554s.
+	let expected = AACProperties {
+		version: MpegVersion::V4,
+		audio_object_type: AudioObjectType::AacLowComplexity,
+		duration: Duration::from_millis(2084),
+		overall_bitrate: 89,
+		audio_bitrate: 89,
+		sample_rate: 44100,
+		channels: 2,
+		channel_mask: Some(ChannelMask::stereo()),
+		copyright: false,
+		original: false,
+	};
+	assert_eq!(
+		get_properties::<AacFile>("tests/files/assets/adts_layout_change.aac"),
+		expected
+	);
+
+	// Junk with a frame sync, followed by an invalid sampling frequency index
+	let mut data = std::fs::read("tests/files/assets/adts_layout_change.aac").unwrap();
+	data.extend([0xFF, 0xF1, 0xFC, 0x80, 0x00, 0x00, 0x00]);
+	let file = AacFile::read_from(&mut std::io::Cursor::new(data), ParseOptions::default());
+	assert!(file.is_ok());
+}
+
+#[test_log::test]
 fn aiff_properties() {
 	assert_eq!(
 		get_properties::<AiffFile>("tests/files/assets/minimal/full_test.aiff"),

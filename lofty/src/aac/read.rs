@@ -6,9 +6,10 @@ use crate::error::{SizeMismatchError, TagParseError};
 use crate::id3::v2::header::Id3v2Header;
 use crate::id3::v2::read::parse_id3v2;
 use crate::id3::{ID3FindResults, find_id3v1};
-use crate::mpeg::header::{HeaderCmpResult, cmp_header, search_for_frame_sync};
+use crate::mpeg::frames::{self, FrameParser};
+use crate::mpeg::header::{HeaderCmpResult, cmp_header, search_for_frame_sync, verify_frame_sync};
 
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 
 use byteorder::ReadBytesExt;
 
@@ -33,7 +34,9 @@ where
 	reader.seek(SeekFrom::Current(-1))?;
 
 	let pos = reader.stream_position()?;
-	let mut stream_len = reader.seek(SeekFrom::End(0))?;
+	let file_len = reader.seek(SeekFrom::End(0))?;
+	let mut stream_len = file_len;
+	let mut stream_end = file_len;
 
 	reader.seek(SeekFrom::Start(pos))?;
 
@@ -121,6 +124,7 @@ where
 		};
 
 		stream_len = new_stream_len;
+		stream_end = file_len - 128;
 		file.id3v1_tag = content;
 	}
 
@@ -139,18 +143,30 @@ where
 		}
 
 		// Read as many frames as we can to try and find the average bitrate
-		reader.seek(SeekFrom::Start(first_frame_end))?;
+		let mut bitrate_sum = u64::from(first_frame_header.bitrate);
+		let mut frame_count = 1u64;
 
-		let mut frame_count = 1;
+		// A frame is only counted if it's directly followed by a frame that continues it. This leaves
+		// out the last frame, which is often a short flush frame that skews the average on small files.
+		let mut previous: Option<(u64, ADTSHeader)> = None;
+		frames::walk(
+			reader,
+			&AdtsFrameParser { parse_mode },
+			first_frame_end,
+			stream_end,
+			|offset, header| {
+				if let Some((previous_end, previous)) =
+					previous.replace((offset + u64::from(header.len), *header))
+					&& previous_end == offset
+					&& AdtsFrameParser::is_continuation(&previous, header)
+				{
+					bitrate_sum += u64::from(previous.bitrate);
+					frame_count += 1;
+				}
+			},
+		)?;
 
-		while let Some((header, frame_end)) = find_next_frame(reader, parse_mode)? {
-			first_frame_header.bitrate += header.bitrate;
-			frame_count += 1u32;
-
-			reader.seek(SeekFrom::Start(frame_end))?;
-		}
-
-		first_frame_header.bitrate /= frame_count;
+		first_frame_header.bitrate = (bitrate_sum / frame_count) as u32;
 
 		super::properties::read_properties(&mut file.properties, first_frame_header, stream_len);
 	}
@@ -158,7 +174,45 @@ where
 	Ok(file)
 }
 
-// TODO: Does a lot of unnecessary seeking
+/// Parses ADTS frames
+struct AdtsFrameParser {
+	parse_mode: ParsingMode,
+}
+
+impl FrameParser for AdtsFrameParser {
+	type Header = ADTSHeader;
+
+	const HEADER_LEN: usize = 7;
+
+	fn parse(&self, bytes: &[u8]) -> Option<ADTSHeader> {
+		if !verify_frame_sync([bytes[0], bytes[1]]) {
+			return None;
+		}
+
+		// An invalid header is just another false frame sync, it shouldn't fail the whole read
+		ADTSHeader::read(&mut Cursor::new(bytes), self.parse_mode)
+			.ok()
+			.flatten()
+	}
+
+	fn frame_len(header: &ADTSHeader) -> u64 {
+		u64::from(header.len)
+	}
+
+	fn is_continuation(header: &ADTSHeader, next: &ADTSHeader) -> bool {
+		let fixed_header = |header: &ADTSHeader| {
+			u32::from_be_bytes([
+				header.bytes[0],
+				header.bytes[1],
+				header.bytes[2],
+				header.bytes[3],
+			]) & HEADER_MASK
+		};
+
+		fixed_header(header) == fixed_header(next)
+	}
+}
+
 // Searches for the next frame, comparing it to the following one
 fn find_next_frame<R>(
 	reader: &mut R,

@@ -6,6 +6,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **AAC**: ADTS frames are no longer seeked to individually when reading properties. The stream is now read sequentially in chunks,
+            which takes far fewer seeks and read calls, though the frame payloads are now read as well.
+  - After the first frame, junk containing an invalid ADTS header no longer fails the read
+
 ### Fixed
 
 - **AAC**: Fixed the bitrate calculation of ADTS frames, which made bitrates ~2.4% too low and durations ~2.4% too long
