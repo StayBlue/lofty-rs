@@ -435,6 +435,91 @@ fn mp3_xing_frames_only_properties() {
 }
 
 #[test_log::test]
+fn mp3_headerless_vbr_properties() {
+	// A VBR stream without a Xing header, as written by LAME when its output can't be seeked:
+	//
+	// lame -V 2 in.wav - | cat > out.mp3
+	//
+	// The first 19 frames are a silent intro at 32 kbps, with the rest varying between 80 and 192 kbps.
+	// The duration is the 78 frames (as counted by `ffprobe -count_frames`) * 1152 samples / 44100 Hz.
+	// FFmpeg estimates 2.229s, as it doesn't count the frames.
+	assert_eq!(
+		get_properties::<MpegFile>("tests/files/assets/headerless_vbr.mp3"),
+		MpegProperties {
+			version: MpegVersion::V1,
+			layer: Layer::Layer3,
+			channel_mode: ChannelMode::SingleChannel,
+			mode_extension: None,
+			copyright: false,
+			original: true,
+			duration: Duration::from_millis(2038),
+			overall_bitrate: 79,
+			audio_bitrate: 79,
+			sample_rate: 44100,
+			channels: 1,
+			emphasis: None,
+		}
+	)
+}
+
+#[test_log::test]
+fn mp3_headerless_cbr_properties() {
+	// The same audio as `headerless_vbr.mp3`, encoded at a constant 64 kbps:
+	//
+	// lame -b 64 in.wav - | cat > out.mp3
+	//
+	// The duration is estimated from the bitrate, 16300 bytes * 8 / 64 kbps = 2037.5ms, which matches
+	// FFmpeg, and the 78 frames * 1152 samples / 44100 Hz = 2037.55ms.
+	assert_eq!(
+		get_properties::<MpegFile>("tests/files/assets/headerless_cbr.mp3"),
+		MpegProperties {
+			version: MpegVersion::V1,
+			layer: Layer::Layer3,
+			channel_mode: ChannelMode::SingleChannel,
+			mode_extension: None,
+			copyright: false,
+			original: true,
+			duration: Duration::from_millis(2038),
+			overall_bitrate: 63,
+			audio_bitrate: 64,
+			sample_rate: 44100,
+			channels: 1,
+			emphasis: None,
+		}
+	)
+}
+
+#[test_log::test]
+fn mp3_empty_xing_cbr_properties() {
+	// A 64 kbps CBR stream behind a Xing frame with no fields, as written by GStreamer's `xingmux`
+	// when its output can't be seeked and nothing is known about the stream:
+	//
+	// gst-launch-1.0 audiotestsrc num-buffers=60 ! audioconvert \
+	//     ! lamemp3enc target=bitrate bitrate=64 cbr=true ! xingmux ! fdsink fd=1 | cat > out.mp3
+	//
+	// The Xing frame itself is 48 kbps and holds no audio. The duration is the remaining 11493 bytes
+	// * 8 / 64 kbps, matching the 55 audio frames * 1152 samples / 44100 Hz = 1436.7ms. FFmpeg decodes
+	// the Xing frame as audio, reporting 56 frames (1.463s).
+	assert_eq!(
+		get_properties::<MpegFile>("tests/files/assets/xing_empty_cbr.mp3"),
+		MpegProperties {
+			version: MpegVersion::V1,
+			layer: Layer::Layer3,
+			channel_mode: ChannelMode::SingleChannel,
+			mode_extension: None,
+			copyright: false,
+			original: true,
+			duration: Duration::from_millis(1437),
+			overall_bitrate: 64,
+			audio_bitrate: 64,
+			sample_rate: 44100,
+			channels: 1,
+			emphasis: None,
+		}
+	)
+}
+
+#[test_log::test]
 fn mp4_aac_properties() {
 	assert_eq!(
 		get_properties::<Mp4File>("tests/files/assets/minimal/m4a_codec_aac.m4a"),

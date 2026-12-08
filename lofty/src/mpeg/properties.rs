@@ -1,4 +1,5 @@
-use super::header::{ChannelMode, Emphasis, Header, Layer, MpegVersion, VbrHeader, VbrHeaderType};
+use super::frames;
+use super::header::{ChannelMode, Emphasis, Header, Layer, MpegVersion, VbrHeader};
 use crate::mpeg::error::MpegParseError;
 use crate::mpeg::header::rev_search_for_frame_header;
 use crate::properties::{ChannelMask, FileProperties};
@@ -179,27 +180,40 @@ where
 		return Ok(());
 	};
 
-	let Some(stream_len) = stream_end.checked_sub(first_frame_offset) else {
+	if stream_end < first_frame_offset {
 		// Something is incredibly wrong with this file, just give up
 		return Ok(());
-	};
-
-	// http://gabriel.mp3-tech.org/mp3infotag.html:
-	//
-	// "In the Info Tag, the "Xing" identification string (mostly at 0x24) of the header is replaced by "Info" in case of a CBR file."
-	if matches!(vbr_header.map(|h| h.ty), Some(VbrHeaderType::Info)) {
-		log::debug!("MPEG: Info header without a frame count, assuming CBR");
-	} else {
-		log::debug!("MPEG: No usable VBR header, assuming CBR");
 	}
 
-	log::warn!("MPEG: Using bitrate to estimate duration");
-	set_length(
-		properties,
-		&first_frame_header,
-		StreamLength::ConstantBitrate { stream_len },
-		file_length,
-	);
+	// An unusable VBR header still takes up the first frame, which holds no audio
+	let audio_start = match vbr_header {
+		Some(_) => first_frame_offset + u64::from(first_frame_header.len),
+		None => first_frame_offset,
+	};
+	let audio_len = stream_end.saturating_sub(audio_start);
+
+	let sampled_bitrate =
+		frames::sample_constant_bitrate(reader, &first_frame_header, audio_start, stream_end)?;
+	let length = match sampled_bitrate {
+		Some(bitrate) => {
+			log::debug!("MPEG: No usable VBR header, using the bitrate to estimate duration");
+			StreamLength::ConstantBitrate {
+				bitrate,
+				stream_len: audio_len,
+			}
+		},
+		None => {
+			log::debug!("MPEG: No usable VBR header and the bitrate varies, counting frames");
+			let frames =
+				frames::count_frames(reader, &first_frame_header, audio_start, stream_end)?;
+			StreamLength::Frames {
+				frames,
+				stream_len: Some(audio_len),
+			}
+		},
+	};
+
+	set_length(properties, &first_frame_header, length, file_length);
 
 	Ok(())
 }
@@ -212,8 +226,8 @@ enum StreamLength {
 		frames: u64,
 		stream_len: Option<u64>,
 	},
-	/// An estimate from the size of the stream, assuming every frame has the first frame's bitrate
-	ConstantBitrate { stream_len: u64 },
+	/// An estimate from the size of the stream, assuming every frame has the same bitrate
+	ConstantBitrate { bitrate: u32, stream_len: u64 },
 }
 
 fn set_length(
@@ -234,8 +248,10 @@ fn set_length(
 
 			(duration, audio_bitrate)
 		},
-		StreamLength::ConstantBitrate { stream_len } => {
-			let bitrate = first_frame_header.bitrate;
+		StreamLength::ConstantBitrate {
+			bitrate,
+			stream_len,
+		} => {
 			let duration = (stream_len * 8).div_round(u64::from(bitrate));
 
 			(duration, Some(bitrate))

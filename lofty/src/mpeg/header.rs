@@ -329,15 +329,8 @@ impl Header {
 }
 
 #[derive(Copy, Clone)]
-pub(super) enum VbrHeaderType {
-	Xing,
-	Info,
-	Vbri,
-}
-
-#[derive(Copy, Clone)]
 pub(super) struct VbrHeader {
-	pub ty: VbrHeaderType,
+	/// The number of frames, or 0 if unknown
 	pub frames: u32,
 	/// The stream size in bytes, or 0 if unknown
 	pub size: u32,
@@ -364,26 +357,20 @@ impl VbrHeader {
 				let flags = reader.read_u32::<BigEndian>()?;
 
 				// The fields are only present if their flags are set. Without the frame count,
-				// there's no way to get the duration.
-				if flags & FRAMES_FLAG == 0 {
+				// the header is unusable, but the frame still holds no audio.
+				let frames = if flags & FRAMES_FLAG == 0 {
 					log::debug!("MPEG: Xing header doesn't have the frames flag set (0x0001)");
-					return Ok(None);
-				}
-
-				let frames = reader.read_u32::<BigEndian>()?;
+					0
+				} else {
+					reader.read_u32::<BigEndian>()?
+				};
 				let size = if flags & BYTES_FLAG == 0 {
 					0
 				} else {
 					reader.read_u32::<BigEndian>()?
 				};
 
-				let ty = match &header {
-					b"Xing" => VbrHeaderType::Xing,
-					b"Info" => VbrHeaderType::Info,
-					_ => unreachable!(),
-				};
-
-				Ok(Some(Self { ty, frames, size }))
+				Ok(Some(Self { frames, size }))
 			},
 			b"VBRI" => {
 				if reader_len < 32 {
@@ -401,17 +388,13 @@ impl VbrHeader {
 				let size = reader.read_u32::<BigEndian>()?;
 				let frames = reader.read_u32::<BigEndian>()?;
 
-				Ok(Some(Self {
-					ty: VbrHeaderType::Vbri,
-					frames,
-					size,
-				}))
+				Ok(Some(Self { frames, size }))
 			},
 			_ => Ok(None),
 		}
 	}
 
-	pub(super) fn is_valid(&self) -> bool {
+	pub(super) fn is_valid(self) -> bool {
 		self.frames > 0
 	}
 }
@@ -482,6 +465,6 @@ mod tests {
 		// Frames only, the following field (TOC) must not be read as the size
 		assert_eq!(read(0x05, &[100, 0x0102_0304]), Some((100, 0)));
 		// Bytes only, no way to get the duration
-		assert_eq!(read(0x02, &[5000]), None);
+		assert_eq!(read(0x02, &[5000]), Some((0, 5000)));
 	}
 }

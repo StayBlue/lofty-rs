@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **AAC**: Fixed the bitrate calculation of ADTS frames, which made bitrates ~2.4% too low and durations ~2.4% too long
 - **MPEG**: Xing/Info headers without a byte count are no longer ignored, fixing the duration of such files
+- **MPEG**: Fixed the duration of files without a usable VBR header
+  - The duration was estimated from the bitrate of the first frame, which is often unrepresentative (e.g. a silent intro in a VBR stream, or an empty Xing frame).
+    Frames are now sampled throughout the stream, and if their bitrates differ, all frames are counted.
 
 ## [0.26.0] - 2026-12-05
 

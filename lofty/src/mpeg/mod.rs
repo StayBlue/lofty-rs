@@ -1,6 +1,7 @@
 //! MP3 specific items
 mod constants;
 pub mod error;
+mod frames;
 pub(crate) mod header;
 mod properties;
 mod read;
