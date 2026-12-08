@@ -306,7 +306,7 @@ impl VorbisComments {
 	/// ```
 	pub fn remove<'a>(&'a mut self, key: &'a str) -> impl Iterator<Item = String> + use<'a> {
 		self.items
-			.extract_if_exhaustive(.., move |(k, _v)| k == key)
+			.extract_if_exhaustive(.., move |(k, _v)| k.eq_ignore_ascii_case(key))
 			.map(|(_, v)| v)
 	}
 }
@@ -1129,5 +1129,23 @@ mod tests {
 		let comments: VorbisComments = tag.into();
 		assert_eq!(comments.len(), 2);
 		assert_eq!(comments.get("WHAT"), Some("Something format-specific"));
+	}
+
+	#[test_log::test]
+	fn remove_is_case_insensitive() {
+		let mut comments = VorbisComments::new();
+		comments.push(String::from("title"), String::from("Title 1"));
+		comments.push(String::from("ARTIST"), String::from("Artist"));
+		comments.push(String::from("Title"), String::from("Title 2"));
+
+		let removed: Vec<String> = comments.remove("TITLE").collect();
+		assert_eq!(removed, ["Title 1", "Title 2"]);
+		assert_eq!(comments.len(), 1);
+		assert_eq!(comments.get("ARTIST"), Some("Artist"));
+
+		comments.push(String::from("tracknumber"), String::from("1"));
+		comments.remove_artist();
+		comments.remove_track();
+		assert!(comments.is_empty());
 	}
 }

@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **MPEG**: Fixed the duration of files without a usable VBR header
   - The duration was estimated from the bitrate of the first frame, which is often unrepresentative (e.g. a silent intro in a VBR stream, or an empty Xing frame).
     Frames are now sampled throughout the stream, and if their bitrates differ, all frames are counted.
+- **VorbisComments**: `VorbisComments::remove()` and the `Accessor::remove_*()` methods are case-insensitive again
 
 ## [0.26.0] - 2026-12-05
 
