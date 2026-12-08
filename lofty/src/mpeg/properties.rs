@@ -154,16 +154,6 @@ where
 	{
 		log::debug!("MPEG: Valid VBR header; using it to calculate duration");
 
-		let sample_rate = u64::from(first_frame_header.sample_rate);
-		let samples_per_frame = u64::from(first_frame_header.samples);
-
-		let total_frames = u64::from(vbr_header.frames);
-
-		let length = (samples_per_frame * 1000 * total_frames).div_round(sample_rate);
-
-		properties.duration = Duration::from_millis(length);
-		properties.overall_bitrate = ((file_length * 8) / length) as u32;
-
 		let stream_len = match vbr_header.size {
 			// The byte count is optional, fall back to measuring the stream
 			0 => find_stream_end(reader, first_frame_header, last_frame_offset)?
@@ -171,9 +161,11 @@ where
 			size => Some(u64::from(size)),
 		};
 
-		if let Some(stream_len) = stream_len {
-			properties.audio_bitrate = ((stream_len * 8) / length) as u32;
-		}
+		let length = StreamLength::Frames {
+			frames: u64::from(vbr_header.frames),
+			stream_len,
+		};
+		set_length(properties, &first_frame_header, length, file_length);
 
 		return Ok(());
 	}
@@ -183,41 +175,80 @@ where
 		return Ok(());
 	}
 
-	log::warn!("MPEG: Using bitrate to estimate duration");
-
-	// http://gabriel.mp3-tech.org/mp3infotag.html:
-	//
-	// "In the Info Tag, the "Xing" identification string (mostly at 0x24) of the header is replaced by "Info" in case of a CBR file."
-	let is_cbr = matches!(vbr_header.map(|h| h.ty), Some(VbrHeaderType::Info));
-	if is_cbr {
-		log::debug!("MPEG: CBR detected");
-		properties.audio_bitrate = first_frame_header.bitrate;
-	}
-
 	let Some(stream_end) = find_stream_end(reader, first_frame_header, last_frame_offset)? else {
 		return Ok(());
 	};
 
-	if stream_end < first_frame_offset {
+	let Some(stream_len) = stream_end.checked_sub(first_frame_offset) else {
 		// Something is incredibly wrong with this file, just give up
 		return Ok(());
+	};
+
+	// http://gabriel.mp3-tech.org/mp3infotag.html:
+	//
+	// "In the Info Tag, the "Xing" identification string (mostly at 0x24) of the header is replaced by "Info" in case of a CBR file."
+	if matches!(vbr_header.map(|h| h.ty), Some(VbrHeaderType::Info)) {
+		log::debug!("MPEG: Info header without a frame count, assuming CBR");
+	} else {
+		log::debug!("MPEG: No usable VBR header, assuming CBR");
 	}
 
-	let stream_len = stream_end - first_frame_offset;
-	if !is_cbr {
-		log::debug!("MPEG: VBR detected");
-
-		// TODO: Actually handle VBR streams, this still assumes CBR
-		properties.audio_bitrate = first_frame_header.bitrate;
-	}
-
-	let length = (stream_len * 8).div_round(u64::from(properties.audio_bitrate));
-	properties.duration = Duration::from_millis(length);
-	if let Some(overall_bitrate) = file_length.saturating_mul(8).checked_div(length) {
-		properties.overall_bitrate = overall_bitrate as u32;
-	}
+	log::warn!("MPEG: Using bitrate to estimate duration");
+	set_length(
+		properties,
+		&first_frame_header,
+		StreamLength::ConstantBitrate { stream_len },
+		file_length,
+	);
 
 	Ok(())
+}
+
+/// How the duration of the stream is determined
+#[derive(Copy, Clone)]
+enum StreamLength {
+	/// The exact number of audio frames, and the size of the stream if known
+	Frames {
+		frames: u64,
+		stream_len: Option<u64>,
+	},
+	/// An estimate from the size of the stream, assuming every frame has the first frame's bitrate
+	ConstantBitrate { stream_len: u64 },
+}
+
+fn set_length(
+	properties: &mut MpegProperties,
+	first_frame_header: &Header,
+	length: StreamLength,
+	file_length: u64,
+) {
+	let (duration, audio_bitrate) = match length {
+		StreamLength::Frames { frames, stream_len } => {
+			let sample_rate = u64::from(first_frame_header.sample_rate);
+			let samples_per_frame = u64::from(first_frame_header.samples);
+
+			let duration = (samples_per_frame * 1000 * frames).div_round(sample_rate);
+			let audio_bitrate = stream_len
+				.and_then(|stream_len| (stream_len * 8).checked_div(duration))
+				.map(|bitrate| bitrate as u32);
+
+			(duration, audio_bitrate)
+		},
+		StreamLength::ConstantBitrate { stream_len } => {
+			let bitrate = first_frame_header.bitrate;
+			let duration = (stream_len * 8).div_round(u64::from(bitrate));
+
+			(duration, Some(bitrate))
+		},
+	};
+
+	properties.duration = Duration::from_millis(duration);
+	if let Some(audio_bitrate) = audio_bitrate {
+		properties.audio_bitrate = audio_bitrate;
+	}
+	if let Some(overall_bitrate) = file_length.saturating_mul(8).checked_div(duration) {
+		properties.overall_bitrate = overall_bitrate as u32;
+	}
 }
 
 /// Searches backwards from `last_frame_offset` for the last frame, returning the offset of its end
