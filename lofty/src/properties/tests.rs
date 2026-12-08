@@ -29,9 +29,10 @@ use std::time::Duration;
 const AAC_PROPERTIES: AACProperties = AACProperties {
 	version: MpegVersion::V4,
 	audio_object_type: AudioObjectType::AacLowComplexity,
-	duration: Duration::from_millis(1474), /* TODO: This is ~100ms greater than FFmpeg's report, can we do better? */
-	overall_bitrate: 117,                  // 9 less than FFmpeg reports
-	audio_bitrate: 117,                    // 9 less than FFmpeg reports
+	// TODO: The 68 frames are 1451ms long, this is estimated from their average bitrate
+	duration: Duration::from_millis(1437),
+	overall_bitrate: 120,
+	audio_bitrate: 120,
 	sample_rate: 48000,
 	channels: 2,
 	channel_mask: Some(ChannelMask::stereo()),

@@ -6,6 +6,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **AAC**: Fixed the bitrate calculation of ADTS frames, which made bitrates ~2.4% too low and durations ~2.4% too long
+
 ## [0.26.0] - 2026-12-05
 
 ### Added

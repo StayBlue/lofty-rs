@@ -122,7 +122,7 @@ impl ADTSHeader {
 			return Ok(None);
 		}
 
-		let bitrate = ((u32::from(len) * sample_rate / 1024) * 8) / 1024;
+		let bitrate = ((u32::from(len) * sample_rate / 1024) * 8) / 1000;
 
 		if needs_crc_skip {
 			log::debug!("Skipping CRC");
