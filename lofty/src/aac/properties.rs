@@ -2,6 +2,7 @@ use crate::aac::header::ADTSHeader;
 use crate::mp4::AudioObjectType;
 use crate::mpeg::header::MpegVersion;
 use crate::properties::{ChannelMask, FileProperties};
+use crate::util::math::RoundedDivision;
 
 use std::time::Duration;
 
@@ -98,10 +99,58 @@ impl From<AACProperties> for FileProperties {
 	}
 }
 
+/// The length of an ADTS stream, accumulated from its frames
+#[derive(Default)]
+pub(super) struct StreamLength {
+	/// The total size of the frames
+	bytes: u64,
+	/// The duration of the frames before the current run of `sample_rate`, in nanoseconds
+	nanos: u128,
+	/// The number of samples in the current run of `sample_rate`
+	samples: u64,
+	sample_rate: u32,
+}
+
+impl StreamLength {
+	pub(super) fn add_frame(&mut self, header: &ADTSHeader) {
+		// Without a sample rate, there's no way to tell how long the frame is
+		if header.sample_rate == 0 {
+			return;
+		}
+
+		if header.sample_rate != self.sample_rate {
+			self.end_run();
+			self.sample_rate = header.sample_rate;
+		}
+
+		self.bytes += u64::from(header.len);
+		self.samples += u64::from(header.raw_data_blocks) * SAMPLES_PER_RAW_DATA_BLOCK;
+	}
+
+	fn end_run(&mut self) {
+		if self.sample_rate > 0 {
+			self.nanos += u128::from(self.samples) * 1_000_000_000 / u128::from(self.sample_rate);
+		}
+
+		self.samples = 0;
+	}
+
+	/// The duration of the stream in milliseconds
+	fn duration_millis(&mut self) -> u64 {
+		self.end_run();
+		self.nanos.div_round(1_000_000) as u64
+	}
+}
+
+/// Each raw data block holds 1024 samples per channel, at the sample rate in the header (for HE-AAC,
+/// this is the core sample rate)
+const SAMPLES_PER_RAW_DATA_BLOCK: u64 = 1024;
+
 pub(super) fn read_properties(
 	properties: &mut AACProperties,
 	first_frame: ADTSHeader,
-	stream_len: u64,
+	mut stream_length: StreamLength,
+	file_length: u64,
 ) {
 	properties.version = first_frame.version;
 	properties.audio_object_type = first_frame.audio_object_ty;
@@ -121,11 +170,12 @@ pub(super) fn read_properties(
 	properties.copyright = first_frame.copyright;
 	properties.original = first_frame.original;
 
-	let bitrate = first_frame.bitrate;
-
-	if bitrate > 0 {
-		properties.audio_bitrate = bitrate;
-		properties.overall_bitrate = bitrate;
-		properties.duration = Duration::from_millis((stream_len * 8) / u64::from(bitrate));
+	let duration = stream_length.duration_millis();
+	if duration == 0 {
+		return;
 	}
+
+	properties.duration = Duration::from_millis(duration);
+	properties.audio_bitrate = (stream_length.bytes * 8).div_round(duration) as u32;
+	properties.overall_bitrate = file_length.saturating_mul(8).div_round(duration) as u32;
 }

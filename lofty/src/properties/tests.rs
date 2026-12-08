@@ -29,10 +29,11 @@ use std::time::Duration;
 const AAC_PROPERTIES: AACProperties = AACProperties {
 	version: MpegVersion::V4,
 	audio_object_type: AudioObjectType::AacLowComplexity,
-	// TODO: The 68 frames are 1451ms long, this is estimated from their average bitrate
-	duration: Duration::from_millis(1437),
+	// 68 frames (as counted by `ffprobe -count_frames`) * 1024 samples / 48000 Hz
+	duration: Duration::from_millis(1451),
 	overall_bitrate: 120,
-	audio_bitrate: 120,
+	// The frames take up 21549 bytes, FFmpeg reports 118.8 kbps
+	audio_bitrate: 119,
 	sample_rate: 48000,
 	channels: 2,
 	channel_mask: Some(ChannelMask::stereo()),
@@ -349,13 +350,12 @@ fn aac_layout_change_properties() {
 	// ffmpeg -i mono.wav -c:a aac -b:a 48k b.aac
 	// cat a.aac b.aac > out.aac
 	//
-	// Both halves have 45 frames, so the actual duration is 90 * 1024 samples / 44100 Hz = 2090ms. The
-	// duration is estimated from the average bitrate of the frames, which is slightly off.
+	// Both halves have 45 frames, so the duration is 90 * 1024 samples / 44100 Hz = 2090ms.
 	// FFmpeg estimates 1.554s.
 	let expected = AACProperties {
 		version: MpegVersion::V4,
 		audio_object_type: AudioObjectType::AacLowComplexity,
-		duration: Duration::from_millis(2084),
+		duration: Duration::from_millis(2090),
 		overall_bitrate: 89,
 		audio_bitrate: 89,
 		sample_rate: 44100,
@@ -374,6 +374,73 @@ fn aac_layout_change_properties() {
 	data.extend([0xFF, 0xF1, 0xFC, 0x80, 0x00, 0x00, 0x00]);
 	let file = AacFile::read_from(&mut std::io::Cursor::new(data), ParseOptions::default());
 	assert!(file.is_ok());
+}
+
+#[test_log::test]
+fn aac_low_bitrate_properties() {
+	// fdkaac -p 2 -b 16000 -f 2 in.wav (3s of mono 22050 Hz audio)
+	//
+	// The duration is the 67 frames (as counted by `ffprobe -count_frames`) * 1024 samples / 22050 Hz.
+	// Estimating it from the average bitrate of the frames overshoots, as the per-frame bitrates are
+	// truncated. FFmpeg reports 16.7 kbps.
+	assert_eq!(
+		get_properties::<AacFile>("tests/files/assets/adts_low_bitrate.aac"),
+		AACProperties {
+			version: MpegVersion::V4,
+			audio_object_type: AudioObjectType::AacLowComplexity,
+			duration: Duration::from_millis(3111),
+			overall_bitrate: 17,
+			audio_bitrate: 17,
+			sample_rate: 22050,
+			channels: 1,
+			channel_mask: Some(ChannelMask::mono()),
+			copyright: false,
+			original: false,
+		}
+	);
+}
+
+#[test_log::test]
+fn aac_raw_data_blocks() {
+	/// Builds 100 empty ADTS frames, each with 2 raw data blocks
+	fn stream(sample_rate_index: u8) -> Vec<u8> {
+		const LEN: u16 = 100;
+
+		let header = [
+			0xFF,
+			0xF1,
+			// AAC LC, no private bit, upper channel configuration bit
+			0x40 | (sample_rate_index << 2),
+			// Stereo, upper frame length bits
+			0x80 | (LEN >> 11) as u8,
+			(LEN >> 3) as u8,
+			// Lower frame length bits, upper buffer fullness bits
+			((LEN & 0b111) << 5) as u8 | 0x1F,
+			// Lower buffer fullness bits, 2 raw data blocks
+			0xFC | 0b01,
+		];
+
+		let mut stream = Vec::new();
+		for _ in 0..100 {
+			stream.extend(header);
+			stream.resize(stream.len() + usize::from(LEN) - header.len(), 0);
+		}
+
+		stream
+	}
+
+	// 100 frames * 2 blocks * 1024 samples / 44100 Hz
+	let file =
+		AacFile::read_from(&mut std::io::Cursor::new(stream(4)), ParseOptions::new()).unwrap();
+	assert_eq!(file.properties().duration(), Duration::from_millis(4644));
+
+	// A reserved sampling frequency index, which is treated as a sample rate of 0
+	let file = AacFile::read_from(
+		&mut std::io::Cursor::new(stream(13)),
+		ParseOptions::new().parsing_mode(crate::config::ParsingMode::Relaxed),
+	)
+	.unwrap();
+	assert_eq!(file.properties().duration(), Duration::ZERO);
 }
 
 #[test_log::test]

@@ -18,7 +18,8 @@ pub(crate) struct ADTSHeader {
 	pub(crate) copyright: bool,
 	pub(crate) original: bool,
 	pub(crate) len: u16,
-	pub(crate) bitrate: u32,
+	/// The number of raw data blocks (AAC frames) in the ADTS frame
+	pub(crate) raw_data_blocks: u8,
 	pub(crate) bytes: [u8; 7],
 	pub(crate) has_crc: bool,
 }
@@ -122,7 +123,8 @@ impl ADTSHeader {
 			return Ok(None);
 		}
 
-		let bitrate = ((u32::from(len) * sample_rate / 1024) * 8) / 1000;
+		// OOOOOOPP
+		let raw_data_blocks = (header[6] & 0b11) + 1;
 
 		if needs_crc_skip {
 			log::debug!("Skipping CRC");
@@ -137,7 +139,7 @@ impl ADTSHeader {
 			copyright,
 			original,
 			len,
-			bitrate,
+			raw_data_blocks,
 			bytes: header,
 			has_crc: needs_crc_skip,
 		}))

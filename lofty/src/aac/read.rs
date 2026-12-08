@@ -1,5 +1,6 @@
 use super::AacFile;
 use super::header::{ADTSHeader, HEADER_MASK};
+use super::properties::StreamLength;
 use crate::aac::error::AacParseError;
 use crate::config::{ParseOptions, ParsingMode};
 use crate::error::{SizeMismatchError, TagParseError};
@@ -119,17 +120,16 @@ where
 	}) = find_id3v1(reader, parse_options.read_tags, parse_options.parsing_mode)
 		.map_err(TagParseError::from)?
 	{
-		let Some(new_stream_len) = stream_len.checked_sub(128) else {
+		if stream_len < 128 {
 			return Err(SizeMismatchError.into());
-		};
+		}
 
-		stream_len = new_stream_len;
 		stream_end = file_len - 128;
 		file.id3v1_tag = content;
 	}
 
 	if parse_options.read_properties {
-		let Some(mut first_frame_header) = first_frame_header else {
+		let Some(first_frame_header) = first_frame_header else {
 			// The search for sync bits was unsuccessful
 			return Err(AacParseError::message("file contains an invalid frame"));
 		};
@@ -138,37 +138,40 @@ where
 			return Err(AacParseError::message("file specifies a sample rate of 0"));
 		}
 
-		if first_frame_header.bitrate == 0 {
-			return Err(AacParseError::message("file specifies a bitrate of 0"));
-		}
+		let first_frame_start = first_frame_end - u64::from(first_frame_header.len);
 
-		// Read as many frames as we can to try and find the average bitrate
-		let mut bitrate_sum = u64::from(first_frame_header.bitrate);
-		let mut frame_count = 1u64;
-
-		// A frame is only counted if it's directly followed by a frame that continues it. This leaves
-		// out the last frame, which is often a short flush frame that skews the average on small files.
-		let mut previous: Option<(u64, ADTSHeader)> = None;
+		// A frame is only counted once it's known to be followed by another frame, so frames cut off by
+		// junk aren't counted
+		let mut stream_length = StreamLength::default();
+		let mut pending: Option<(u64, ADTSHeader)> = None;
 		frames::walk(
 			reader,
 			&AdtsFrameParser { parse_mode },
-			first_frame_end,
+			first_frame_start,
 			stream_end,
 			|offset, header| {
-				if let Some((previous_end, previous)) =
-					previous.replace((offset + u64::from(header.len), *header))
-					&& previous_end == offset
-					&& AdtsFrameParser::is_continuation(&previous, header)
+				if let Some((pending_end, frame)) =
+					pending.replace((offset + u64::from(header.len), *header))
+					&& pending_end == offset
 				{
-					bitrate_sum += u64::from(previous.bitrate);
-					frame_count += 1;
+					stream_length.add_frame(&frame);
 				}
 			},
 		)?;
 
-		first_frame_header.bitrate = (bitrate_sum / frame_count) as u32;
+		// The last frame only needs to fit in the stream
+		if let Some((pending_end, pending)) = pending
+			&& pending_end <= stream_end
+		{
+			stream_length.add_frame(&pending);
+		}
 
-		super::properties::read_properties(&mut file.properties, first_frame_header, stream_len);
+		super::properties::read_properties(
+			&mut file.properties,
+			first_frame_header,
+			stream_length,
+			file_len,
+		);
 	}
 
 	Ok(file)
