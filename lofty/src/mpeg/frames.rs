@@ -1,8 +1,49 @@
-//! Reading MPEG frame headers throughout a stream, for streams without a usable VBR header
+//! Reading frame headers throughout a stream, without seeking to each frame
 
 use super::header::{Header, verify_frame_sync};
 
 use std::io::{self, Read, Seek, SeekFrom};
+
+/// Parses the frame headers of a stream
+pub(crate) trait FrameParser {
+	type Header;
+
+	/// The number of bytes needed to parse a header
+	const HEADER_LEN: usize;
+
+	/// Parses the header at the start of `bytes`, if it's a valid frame header
+	fn parse(&self, bytes: &[u8]) -> Option<Self::Header>;
+
+	/// The length of the frame, including its header
+	fn frame_len(header: &Self::Header) -> u64;
+
+	/// Whether `next` can directly follow `header` in the same stream
+	fn is_continuation(header: &Self::Header, next: &Self::Header) -> bool;
+}
+
+/// Parses MPEG audio frames compatible with `self`, the first frame of the stream
+impl FrameParser for Header {
+	type Header = Header;
+
+	const HEADER_LEN: usize = 4;
+
+	fn parse(&self, bytes: &[u8]) -> Option<Header> {
+		if !verify_frame_sync([bytes[0], bytes[1]]) {
+			return None;
+		}
+
+		let header = Header::read(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]));
+		header.filter(|header| header.cmp(self))
+	}
+
+	fn frame_len(header: &Header) -> u64 {
+		u64::from(header.len)
+	}
+
+	fn is_continuation(header: &Header, next: &Header) -> bool {
+		next.cmp(header)
+	}
+}
 
 /// The number of bytes read at a time when walking the whole stream
 const WALK_CHUNK_SIZE: usize = 64 * 1024;
@@ -102,35 +143,37 @@ where
 		Ok(())
 	}
 
-	/// Reads the header of a frame at `pos` that is compatible with `first_frame`
-	fn frame_at(&mut self, pos: u64, first_frame: &Header) -> io::Result<Option<Header>> {
-		let Some(bytes) = self.get(pos, 4)? else {
-			return Ok(None);
-		};
-
-		if !verify_frame_sync([bytes[0], bytes[1]]) {
-			return Ok(None);
-		}
-
-		let header = Header::read(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]));
-		Ok(header.filter(|header| header.cmp(first_frame)))
+	/// Parses the header of a frame at `pos`
+	fn frame_at<P>(&mut self, pos: u64, parser: &P) -> io::Result<Option<P::Header>>
+	where
+		P: FrameParser,
+	{
+		Ok(self
+			.get(pos, P::HEADER_LEN)?
+			.and_then(|bytes| parser.parse(bytes)))
 	}
 
 	/// Searches for the next frame at or after `pos`
 	///
-	/// To avoid stopping at a false frame sync, the frame must be followed by another frame, or the
-	/// end of the stream.
-	fn resync(&mut self, mut pos: u64, first_frame: &Header) -> io::Result<Option<(u64, Header)>> {
+	/// To avoid stopping at a false frame sync, the frame must be followed by a frame that continues it,
+	/// or the end of the stream.
+	fn resync<P>(&mut self, mut pos: u64, parser: &P) -> io::Result<Option<(u64, P::Header)>>
+	where
+		P: FrameParser,
+	{
 		while pos < self.end {
-			if let Some(header) = self.frame_at(pos, first_frame)? {
-				let next = pos + u64::from(header.len);
+			if let Some(header) = self.frame_at(pos, parser)? {
+				let len = P::frame_len(&header);
+				let next = pos + len;
 				if next == self.end {
 					return Ok(Some((pos, header)));
 				}
 
 				// Buffer both headers at once, rather than seeking back and forth between them
-				self.get(pos, header.len as usize + 4)?;
-				if self.frame_at(next, first_frame)?.is_some() {
+				self.get(pos, len as usize + P::HEADER_LEN)?;
+				if let Some(next_header) = self.frame_at(next, parser)?
+					&& P::is_continuation(&header, &next_header)
+				{
 					return Ok(Some((pos, header)));
 				}
 			}
@@ -142,28 +185,37 @@ where
 	}
 }
 
-/// Counts the frames in `start..end`
+/// Calls `on_frame` with the offset and header of each frame in `start..end`
 ///
-/// Junk between frames is skipped.
-pub(super) fn count_frames<R>(
+/// Junk between frames is skipped. If a frame doesn't continue the previous one (e.g. the channel
+/// layout changes), a new run of frames is searched for from that frame.
+pub(crate) fn walk<R, P>(
 	reader: &mut R,
-	first_frame: &Header,
+	parser: &P,
 	start: u64,
 	end: u64,
-) -> io::Result<u64>
+	mut on_frame: impl FnMut(u64, &P::Header),
+) -> io::Result<()>
 where
 	R: Read + Seek,
+	P: FrameParser,
 {
 	let mut stream = StreamBuffer::new(reader, end, WALK_CHUNK_SIZE);
 
-	let mut frames = 0;
+	let mut previous = None;
 	let mut pos = start;
 	while pos < end {
-		let header = match stream.frame_at(pos, first_frame)? {
-			Some(header) => header,
-			None => {
-				log::debug!("MPEG: Lost frame sync at {pos}, searching for the next frame");
-				let Some((next_pos, header)) = stream.resync(pos + 1, first_frame)? else {
+		let header = match stream.frame_at(pos, parser)? {
+			Some(header)
+				if previous
+					.as_ref()
+					.is_none_or(|previous| P::is_continuation(previous, &header)) =>
+			{
+				header
+			},
+			_ => {
+				log::debug!("Lost frame sync at {pos}, searching for the next frame");
+				let Some((next_pos, header)) = stream.resync(pos, parser)? else {
 					break;
 				};
 
@@ -172,11 +224,14 @@ where
 			},
 		};
 
-		frames += 1;
-		pos += u64::from(header.len);
+		on_frame(pos, &header);
+
+		// Always make progress, even if a parser allows empty frames
+		pos += P::frame_len(&header).max(1);
+		previous = Some(header);
 	}
 
-	Ok(frames)
+	Ok(())
 }
 
 /// Samples batches of frames throughout `start..end`, returning their bitrate if they all share one
@@ -226,7 +281,7 @@ where
 
 #[cfg(test)]
 mod tests {
-	use super::{count_frames, sample_constant_bitrate};
+	use super::{sample_constant_bitrate, walk};
 	use crate::mpeg::header::Header;
 
 	use std::io::{Cursor, Read, Seek, SeekFrom};
@@ -246,6 +301,20 @@ mod tests {
 		}
 
 		stream
+	}
+
+	fn count_frames(stream: &[u8], first_frame: &Header) -> u64 {
+		let mut frames = 0;
+		walk(
+			&mut Cursor::new(stream),
+			first_frame,
+			0,
+			stream.len() as u64,
+			|_, _| frames += 1,
+		)
+		.unwrap();
+
+		frames
 	}
 
 	fn first_frame(stream: &[u8]) -> Header {
@@ -279,12 +348,7 @@ mod tests {
 			stream([9; 1000]),
 			stream((0..1000).map(|i| if i % 3 == 0 { 1 } else { 14 })),
 		] {
-			let first = first_frame(&stream);
-			let end = stream.len() as u64;
-			assert_eq!(
-				count_frames(&mut Cursor::new(&stream), &first, 0, end).unwrap(),
-				1000
-			);
+			assert_eq!(count_frames(&stream, &first_frame(&stream)), 1000);
 		}
 	}
 
@@ -297,12 +361,7 @@ mod tests {
 		data.extend(b"ID3\x04\x00\x00\x00\x00\x00\x00");
 		data.extend(stream([14; 10]));
 
-		let first = first_frame(&data);
-		let end = data.len() as u64;
-		assert_eq!(
-			count_frames(&mut Cursor::new(&data), &first, 0, end).unwrap(),
-			30
-		);
+		assert_eq!(count_frames(&data, &first_frame(&data)), 30);
 	}
 
 	#[test_log::test]

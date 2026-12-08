@@ -204,8 +204,14 @@ where
 		},
 		None => {
 			log::debug!("MPEG: No usable VBR header and the bitrate varies, counting frames");
-			let frames =
-				frames::count_frames(reader, &first_frame_header, audio_start, stream_end)?;
+			let mut frames = 0;
+			frames::walk(
+				reader,
+				&first_frame_header,
+				audio_start,
+				stream_end,
+				|_, _| frames += 1,
+			)?;
 			StreamLength::Frames {
 				frames,
 				stream_len: Some(audio_len),
