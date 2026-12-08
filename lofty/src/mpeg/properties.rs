@@ -124,7 +124,7 @@ pub(super) fn read_properties<R>(
 	properties: &mut MpegProperties,
 	reader: &mut R,
 	first_frame: (Header, u64),
-	mut last_frame_offset: u64,
+	last_frame_offset: u64,
 	vbr_header: Option<VbrHeader>,
 	file_length: u64,
 ) -> Result<(), MpegParseError>
@@ -163,7 +163,17 @@ where
 
 		properties.duration = Duration::from_millis(length);
 		properties.overall_bitrate = ((file_length * 8) / length) as u32;
-		properties.audio_bitrate = ((u64::from(vbr_header.size) * 8) / length) as u32;
+
+		let stream_len = match vbr_header.size {
+			// The byte count is optional, fall back to measuring the stream
+			0 => find_stream_end(reader, first_frame_header, last_frame_offset)?
+				.and_then(|stream_end| stream_end.checked_sub(first_frame_offset)),
+			size => Some(u64::from(size)),
+		};
+
+		if let Some(stream_len) = stream_len {
+			properties.audio_bitrate = ((stream_len * 8) / length) as u32;
+		}
 
 		return Ok(());
 	}
@@ -184,36 +194,10 @@ where
 		properties.audio_bitrate = first_frame_header.bitrate;
 	}
 
-	// Search for the last frame, starting at the end of the frames
-	reader.seek(SeekFrom::Start(last_frame_offset))?;
-
-	let mut last_frame = None;
-	let mut pos = last_frame_offset;
-	while pos > 0 {
-		match rev_search_for_frame_header(reader, &mut pos) {
-			// Found a frame header
-			Ok(Some(header)) => {
-				// Move `last_frame_offset` back to the actual position
-				last_frame_offset = pos;
-
-				if header.cmp(&first_frame_header) {
-					last_frame = Some(header);
-					break;
-				}
-			},
-			// Encountered some IO error, just break
-			Err(_) => break,
-			// No frame sync found, continue further back in the file
-			_ => {},
-		}
-	}
-
-	let Some(last_frame_header) = last_frame else {
-		log::warn!("MPEG: Could not find last frame, properties will be incomplete");
+	let Some(stream_end) = find_stream_end(reader, first_frame_header, last_frame_offset)? else {
 		return Ok(());
 	};
 
-	let stream_end = last_frame_offset + u64::from(last_frame_header.len);
 	if stream_end < first_frame_offset {
 		// Something is incredibly wrong with this file, just give up
 		return Ok(());
@@ -234,4 +218,32 @@ where
 	}
 
 	Ok(())
+}
+
+/// Searches backwards from `last_frame_offset` for the last frame, returning the offset of its end
+fn find_stream_end<R>(
+	reader: &mut R,
+	first_frame_header: Header,
+	last_frame_offset: u64,
+) -> Result<Option<u64>, MpegParseError>
+where
+	R: Read + Seek,
+{
+	reader.seek(SeekFrom::Start(last_frame_offset))?;
+
+	let mut pos = last_frame_offset;
+	while pos > 0 {
+		match rev_search_for_frame_header(reader, &mut pos) {
+			Ok(Some(header)) if header.cmp(&first_frame_header) => {
+				return Ok(Some(pos + u64::from(header.len)));
+			},
+			// Encountered some IO error, just break
+			Err(_) => break,
+			// No (matching) frame found, continue further back in the file
+			_ => {},
+		}
+	}
+
+	log::warn!("MPEG: Could not find last frame, properties will be incomplete");
+	Ok(None)
 }

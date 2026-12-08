@@ -406,6 +406,35 @@ fn mp3_properties() {
 }
 
 #[test_log::test]
+fn mp3_xing_frames_only_properties() {
+	// A Xing header with only the frames flag set, as written by GStreamer's `xingmux` when its
+	// output can't be seeked (so the header is never rewritten) and the upstream byte length is unknown:
+	//
+	// gst-launch-1.0 filesrc location=in.ogg ! decodebin ! audioconvert \
+	//     ! lamemp3enc target=quality quality=4 ! xingmux ! fdsink fd=1 | cat > out.mp3
+	//
+	// The duration is the header's 77 frames * 1152 samples / 44100 Hz, which matches ffprobe (2.011429s).
+	// The bitrates are the 16627 byte stream/file over that duration, ffprobe reports 66 kbps.
+	assert_eq!(
+		get_properties::<MpegFile>("tests/files/assets/xing_frames_only.mp3"),
+		MpegProperties {
+			version: MpegVersion::V1,
+			layer: Layer::Layer3,
+			channel_mode: ChannelMode::SingleChannel,
+			mode_extension: None,
+			copyright: false,
+			original: true,
+			duration: Duration::from_millis(2011),
+			overall_bitrate: 66,
+			audio_bitrate: 66,
+			sample_rate: 44100,
+			channels: 1,
+			emphasis: None,
+		}
+	)
+}
+
+#[test_log::test]
 fn mp4_aac_properties() {
 	assert_eq!(
 		get_properties::<Mp4File>("tests/files/assets/minimal/m4a_codec_aac.m4a"),

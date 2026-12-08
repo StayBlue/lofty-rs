@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **AAC**: Fixed the bitrate calculation of ADTS frames, which made bitrates ~2.4% too low and durations ~2.4% too long
+- **MPEG**: Xing/Info headers without a byte count are no longer ignored, fixing the duration of such files
 
 ## [0.26.0] - 2026-12-05
 
