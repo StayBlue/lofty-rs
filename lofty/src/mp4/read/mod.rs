@@ -70,6 +70,7 @@ where
 		reader.reset_bounds(0, file_length);
 		super::properties::read_properties(
 			&mut reader,
+			moov.mvhd.as_ref(),
 			&moov.traks,
 			file_length,
 			parse_options.parsing_mode,

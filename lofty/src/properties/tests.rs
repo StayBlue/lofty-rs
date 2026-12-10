@@ -154,8 +154,8 @@ fn expected_mp4_aac_properties() -> Mp4Properties {
 	Mp4Properties {
 		codec: Some(Mp4Codec::AAC),
 		extended_audio_object_type: Some(AudioObjectType::AacLowComplexity),
-		duration: Duration::from_millis(1449),
-		overall_bitrate: Some(135),
+		duration: Duration::from_millis(1428),
+		overall_bitrate: Some(137),
 		audio_bitrate: Some(124),
 		sample_rate: Some(48000),
 		bit_depth: None,

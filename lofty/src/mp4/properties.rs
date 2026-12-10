@@ -1,4 +1,5 @@
 use super::atom_info::{AtomIdent, AtomInfo};
+use super::moov::Trak;
 use super::read::{AtomReader, find_child_atom, skip_atom};
 use crate::config::ParsingMode;
 use crate::macros::try_vec;
@@ -279,16 +280,17 @@ impl Mp4Properties {
 	}
 }
 
-struct AudioTrak {
+struct AudioTrak<'a> {
 	mdhd: AtomInfo,
 	minf: Option<AtomInfo>,
+	edts: Option<&'a AtomInfo>,
 }
 
 /// Search through all the traks to find the first one with audio
-fn find_audio_trak<R>(
+fn find_audio_trak<'a, R>(
 	reader: &mut AtomReader<R>,
-	traks: &[AtomInfo],
-) -> Result<AudioTrak, Mp4ParseError>
+	traks: &'a [Trak],
+) -> Result<AudioTrak<'a>, Mp4ParseError>
 where
 	R: Read + Seek,
 {
@@ -297,15 +299,18 @@ where
 	let mut audio_track = false;
 	let mut mdhd = None;
 	let mut minf = None;
+	let mut edts = None;
 
 	// We have to search through the traks with a mdia atom to find the audio track
-	for mdia in traks {
+	for trak in traks {
 		if audio_track {
 			break;
 		}
 
+		let mdia = &trak.mdia;
 		mdhd = None;
 		minf = None;
+		edts = trak.edts.as_ref();
 
 		reader.seek(SeekFrom::Start(mdia.data_start()))?;
 
@@ -363,7 +368,126 @@ where
 		);
 	};
 
-	Ok(AudioTrak { mdhd, minf })
+	Ok(AudioTrak { mdhd, minf, edts })
+}
+
+/// Reads the movie's timescale from the `mvhd` atom
+fn movie_timescale<R>(reader: &mut AtomReader<R>, mvhd: &AtomInfo) -> Result<u32, AtomParseError>
+where
+	R: Read + Seek,
+{
+	reader.seek(SeekFrom::Start(mvhd.data_start()))?;
+
+	let version = reader.read_u8()?;
+	let _flags = reader.read_uint(3)?;
+
+	// Skip the creation and modification times
+	let times_len = if version == 1 { 16 } else { 8 };
+	reader.seek(SeekFrom::Current(times_len))?;
+
+	Ok(reader.read_u32()?)
+}
+
+/// The part of a track's media that its edit list presents, in the media's timescale
+struct MediaSpan {
+	start: u64,
+	/// The length of the span, or `None` if it extends to the end of the media
+	duration: Option<u64>,
+}
+
+impl MediaSpan {
+	/// Reads the span from the `elst` atom in `edts`
+	///
+	/// Only an edit list of a single edit at the normal rate, optionally preceded by empty edits,
+	/// is supported. This is the edit list written to signal encoder delay and padding.
+	fn read<R>(
+		reader: &mut AtomReader<R>,
+		edts: &AtomInfo,
+		movie_timescale: u32,
+		media_timescale: u32,
+		parse_mode: ParsingMode,
+	) -> Result<Option<Self>, AtomParseError>
+	where
+		R: Read + Seek,
+	{
+		const IDENT: AtomIdent<'static> = AtomIdent::Fourcc(*b"elst");
+
+		reader.seek(SeekFrom::Start(edts.data_start()))?;
+		let Some(elst) = find_child_atom(reader, edts.data_len(), *b"elst", parse_mode)? else {
+			return Ok(None);
+		};
+
+		let mut read_edit = || -> std::io::Result<Option<Self>> {
+			let version = reader.read_u8()?;
+			let _flags = reader.read_uint(3)?;
+			let entry_count = reader.read_u32()?;
+
+			// Only read the entries that fit in the atom
+			let entry_len = if version == 1 { 20 } else { 12 };
+			let entries_fit = elst.data_len().saturating_sub(8) / entry_len;
+
+			let mut edit = None;
+			for _ in 0..u64::from(entry_count).min(entries_fit) {
+				let (segment_duration, media_time) = if version == 1 {
+					(reader.read_u64()?, reader.read_u64()? as i64)
+				} else {
+					(
+						u64::from(reader.read_u32()?),
+						i64::from(reader.read_u32()? as i32),
+					)
+				};
+				let media_rate = reader.read_u32()?;
+
+				// Empty edits delay the presentation of the track, and are ignored
+				if media_time == -1 && edit.is_none() {
+					continue;
+				}
+
+				if edit.is_some() || media_rate != 0x0001_0000 {
+					return Ok(None);
+				}
+
+				edit = Some((segment_duration, media_time));
+			}
+
+			let Some((segment_duration, media_time)) = edit else {
+				return Ok(None);
+			};
+			let Ok(start) = u64::try_from(media_time) else {
+				return Ok(None);
+			};
+
+			// A segment duration of 0 presents the rest of the media, as in fragmented files
+			// whose duration is not known when the movie header is written.
+			let duration = match segment_duration {
+				0 => None,
+				_ if movie_timescale == 0 => return Ok(None),
+				duration => {
+					// Convert the segment duration from the movie timescale to the media timescale
+					let duration = u128::from(duration) * u128::from(media_timescale)
+						/ u128::from(movie_timescale);
+					let Ok(duration) = u64::try_from(duration) else {
+						return Ok(None);
+					};
+					Some(duration)
+				},
+			};
+
+			Ok(Some(Self { start, duration }))
+		};
+
+		read_edit().map_err(|e| AtomParseError::from(e).with_ident(IDENT))
+	}
+
+	/// The length of the media presented, given the length of the whole media
+	fn presented(&self, media_duration: u64) -> u64 {
+		if media_duration == 0 {
+			return self.duration.unwrap_or(0);
+		}
+
+		let rest = media_duration.saturating_sub(self.start);
+		self.duration.map_or(rest, |duration| duration.min(rest))
+	}
 }
 
 struct Mdhd {
@@ -672,7 +796,8 @@ where
 
 pub(super) fn read_properties<R>(
 	reader: &mut AtomReader<R>,
-	traks: &[AtomInfo],
+	mvhd: Option<&AtomInfo>,
+	traks: &[Trak],
 	file_length: u64,
 	parse_mode: ParsingMode,
 ) -> Result<Mp4Properties, Mp4ParseError>
@@ -680,7 +805,7 @@ where
 	R: Read + Seek,
 {
 	// We need the mdhd and minf atoms from the audio track
-	let AudioTrak { mdhd, minf } = find_audio_trak(reader, traks)?;
+	let AudioTrak { mdhd, minf, edts } = find_audio_trak(reader, traks)?;
 
 	reader.seek(SeekFrom::Start(mdhd.data_start()))?;
 	let Mdhd {
@@ -688,11 +813,31 @@ where
 		duration,
 	} = Mdhd::parse(reader)?;
 
+	// The edit list may leave out the start and end of the media, such as an encoder's delay and
+	// padding. The duration is that of the media it presents.
+	let mut presented_duration = duration;
+	if let (Some(mvhd), Some(edts)) = (mvhd, edts) {
+		let span = movie_timescale(reader, mvhd).and_then(|movie_timescale| {
+			MediaSpan::read(reader, edts, movie_timescale, timescale, parse_mode)
+		});
+		match span {
+			Ok(Some(span)) => presented_duration = span.presented(duration),
+			Ok(None) => {},
+			Err(err) => {
+				if parse_mode == ParsingMode::Strict {
+					return Err(err.into());
+				}
+
+				log::warn!("Unable to read the edit list, using the media duration");
+			},
+		}
+	}
+
 	// We create the properties here, since it is possible the other information isn't available
 	let mut properties = Mp4Properties::default();
 
 	if timescale > 0 {
-		let duration_millis = (duration * 1000).div_round(u64::from(timescale));
+		let duration_millis = (presented_duration * 1000).div_round(u64::from(timescale));
 		properties.duration = Duration::from_millis(duration_millis);
 	}
 
@@ -757,7 +902,12 @@ where
 		if matches!(properties.audio_bitrate, None | Some(0)) {
 			log::warn!("Estimating audio bitrate from 'mdat' size");
 
-			properties.audio_bitrate = Some((u128::from(mdat_len * 8) / duration_millis) as u32);
+			// The `mdat` holds the whole media, including any the edit list leaves out
+			let media_millis = (duration * 1000).div_round(u64::from(timescale));
+			if media_millis > 0 {
+				properties.audio_bitrate =
+					Some((u128::from(mdat_len * 8) / u128::from(media_millis)) as u32);
+			}
 		}
 	}
 
@@ -1061,5 +1211,24 @@ impl Descriptor {
 		}
 
 		Ok(Descriptor { tag, _size: size })
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::MediaSpan;
+
+	#[test]
+	fn media_span_presents_the_media_it_spans() {
+		let span = |start, duration| MediaSpan { start, duration };
+
+		// Encoder delay and padding are left out
+		assert_eq!(span(1024, Some(68544)).presented(69570), 68544);
+		// An edit to the end of the media presents the rest of it
+		assert_eq!(span(1024, None).presented(69570), 68546);
+		// An edit longer than the media, as of a coarse movie timescale, ends with the media
+		assert_eq!(span(0, Some(68592)).presented(68546), 68546);
+		// Without the media's duration, as in fragmented files, the edit's is used
+		assert_eq!(span(1024, Some(68544)).presented(0), 68544);
 	}
 }
