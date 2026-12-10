@@ -8,3 +8,6 @@ pub const OPUSHEAD: &[u8] = &[79, 112, 117, 115, 72, 101, 97, 100];
 
 // https://www.speex.org/docs/manual/speex-manual/node8.html
 pub const SPEEXHEADER: &[u8] = &[83, 112, 101, 101, 120, 32, 32, 32];
+
+// https://www.rfc-editor.org/rfc/rfc9639.html#section-10.1
+pub const OGG_FLAC_HEAD: &[u8] = &[127, 70, 76, 65, 67];

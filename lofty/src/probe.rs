@@ -15,6 +15,7 @@ use crate::mp4::Mp4File;
 use crate::mpeg::MpegFile;
 use crate::mpeg::header::search_for_frame_sync;
 use crate::musepack::MpcFile;
+use crate::ogg::flac::OggFlacFile;
 use crate::ogg::opus::OpusFile;
 use crate::ogg::speex::SpeexFile;
 use crate::ogg::vorbis::VorbisFile;
@@ -485,6 +486,7 @@ impl<R: Read + Seek> Probe<R> {
 				FileType::Dsf => DsfFile::read_from(reader, options)?.into(),
 				FileType::Flac => FlacFile::read_from(reader, options)?.into(),
 				FileType::Mpeg => MpegFile::read_from(reader, options)?.into(),
+				FileType::OggFlac => OggFlacFile::read_from(reader, options)?.into(),
 				FileType::Opus => OpusFile::read_from(reader, options)?.into(),
 				FileType::Vorbis => VorbisFile::read_from(reader, options)?.into(),
 				FileType::Wav => WavFile::read_from(reader, options)?.into(),
@@ -760,6 +762,14 @@ mod tests {
 	#[test_log::test]
 	fn probe_dff() {
 		test_probe("tests/files/assets/minimal/full_test.dff", FileType::Dff);
+	}
+
+	#[test_log::test]
+	fn probe_ogg_flac() {
+		test_probe(
+			"tests/files/assets/minimal/full_test.oga",
+			FileType::OggFlac,
+		);
 	}
 
 	#[test_log::test]

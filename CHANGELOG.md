@@ -6,6 +6,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Ogg FLAC**: Added support for FLAC in Ogg (`FileType::OggFlac`, `.oga`) ([issue](https://github.com/Serial-ATA/lofty-rs/issues/172))
+  - FLAC streams in Ogg were previously detected as AAC or MPEG audio by `Probe::guess_file_type()`
+
 ### Changed
 
 - **AAC**: ADTS frames are no longer seeked to individually when reading properties. The stream is now read sequentially in chunks,

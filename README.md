@@ -31,6 +31,7 @@ grammar, punctuation, or missing examples is highly appreciated!
 | MP4         | `iTunes-style ilst`                |
 | MPC         | `APE`, `ID3v2`\*, `ID3v1`\*        |
 | Opus        | `Vorbis Comments`                  |
+| Ogg FLAC    | `Vorbis Comments`                  |
 | Ogg Vorbis  | `Vorbis Comments`                  |
 | Speex       | `Vorbis Comments`                  |
 | WAV         | `ID3v2`, `RIFF INFO`               |

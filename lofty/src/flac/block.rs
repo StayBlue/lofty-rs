@@ -9,17 +9,17 @@ use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 
 use byteorder::{BigEndian, LittleEndian, ReadBytesExt, WriteBytesExt};
 
-pub(in crate::flac) const BLOCK_ID_STREAMINFO: u8 = 0;
-pub(in crate::flac) const BLOCK_ID_PADDING: u8 = 1;
-pub(in crate::flac) const BLOCK_ID_SEEKTABLE: u8 = 3;
-pub(in crate::flac) const BLOCK_ID_VORBIS_COMMENTS: u8 = 4;
-pub(in crate::flac) const BLOCK_ID_PICTURE: u8 = 6;
+pub(crate) const BLOCK_ID_STREAMINFO: u8 = 0;
+pub(crate) const BLOCK_ID_PADDING: u8 = 1;
+pub(crate) const BLOCK_ID_SEEKTABLE: u8 = 3;
+pub(crate) const BLOCK_ID_VORBIS_COMMENTS: u8 = 4;
+pub(crate) const BLOCK_ID_PICTURE: u8 = 6;
 
 const BLOCK_HEADER_SIZE: u64 = 4;
 
 pub(crate) struct Block {
-	pub(super) ty: u8,
-	pub(super) last: bool,
+	pub(crate) ty: u8,
+	pub(crate) last: bool,
 	pub(crate) content: Vec<u8>,
 	pub(super) start: u64,
 	pub(super) end: u64,
@@ -79,7 +79,7 @@ impl Block {
 		})
 	}
 
-	pub(super) fn new_picture(
+	pub(crate) fn new_picture(
 		picture: &Picture,
 		info: PictureInformation,
 	) -> Result<Self, FlacEncodingError> {
@@ -97,7 +97,7 @@ impl Block {
 		})
 	}
 
-	pub(super) fn new_comments<'a>(
+	pub(crate) fn new_comments<'a>(
 		vendor: &str,
 		items: &mut impl Iterator<Item = (&'a str, &'a str)>,
 	) -> Result<Self, FlacEncodingError> {
@@ -130,7 +130,7 @@ impl Block {
 		})
 	}
 
-	pub(super) fn write_to<W>(&self, writer: &mut W) -> Result<usize, FlacEncodingError>
+	pub(crate) fn write_to<W>(&self, writer: &mut W) -> Result<usize, FlacEncodingError>
 	where
 		W: Write,
 	{

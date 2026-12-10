@@ -40,7 +40,8 @@ use std::path::Path;
 pub const EXTENSIONS: &[&str] = &[
 	// Also update `FileType::from_ext()` below
 	"aac", "ape", "aiff", "aif", "afc", "aifc", "dsf", "mp3", "mp2", "mp1", "wav", "wv", "opus",
-	"flac", "ogg", "mp4", "m4a", "m4b", "m4p", "m4r", "m4v", "3gp", "mpc", "mp+", "mpp", "spx",
+	"flac", "ogg", "oga", "mp4", "m4a", "m4b", "m4p", "m4r", "m4v", "3gp", "mpc", "mp+", "mpp",
+	"spx",
 ];
 
 /// The type of file read
@@ -67,6 +68,8 @@ pub enum FileType {
 	Mp4,
 	/// Musepack
 	Mpc,
+	/// Ogg FLAC
+	OggFlac,
 	/// Opus
 	Opus,
 	/// Ogg Vorbis
@@ -95,6 +98,7 @@ impl FileType {
 			| FileType::Mpeg
 			| FileType::Mp4
 			| FileType::Mpc
+			| FileType::OggFlac
 			| FileType::Opus
 			| FileType::Vorbis
 			| FileType::Speex
@@ -113,6 +117,7 @@ impl FileType {
 			FileType::Mpeg,
 			FileType::Mp4,
 			FileType::Mpc,
+			FileType::OggFlac,
 			FileType::Opus,
 			FileType::Vorbis,
 			FileType::Speex,
@@ -123,12 +128,12 @@ impl FileType {
 
 	/// Returns the file type's "primary" [`TagType`], or the one most likely to be used in the target format
 	///
-	/// | [`FileType`]                              | [`TagType`]      |
-	/// |-------------------------------------------|------------------|
-	/// | `Aac`, `Aiff`, `Dff`, `Dsf`, `Mp3`, `Wav` | `Id3v2`          |
-	/// | `Ape` , `Mpc`, `WavPack`                  | `Ape`            |
-	/// | `Flac`, `Opus`, `Vorbis`, `Speex`         | `VorbisComments` |
-	/// | `Mp4`                                     | `Mp4Ilst`        |
+	/// | [`FileType`]                                 | [`TagType`]      |
+	/// |----------------------------------------------|------------------|
+	/// | `Aac`, `Aiff`, `Dff`, `Dsf`, `Mp3`, `Wav`    | `Id3v2`          |
+	/// | `Ape` , `Mpc`, `WavPack`                     | `Ape`            |
+	/// | `Flac`, `OggFlac`, `Opus`, `Vorbis`, `Speex` | `VorbisComments` |
+	/// | `Mp4`                                        | `Mp4Ilst`        |
 	///
 	/// # Panics
 	///
@@ -152,9 +157,11 @@ impl FileType {
 			| FileType::Mpeg
 			| FileType::Wav => TagType::Id3v2,
 			FileType::Ape | FileType::Mpc | FileType::WavPack => TagType::Ape,
-			FileType::Flac | FileType::Opus | FileType::Vorbis | FileType::Speex => {
-				TagType::VorbisComments
-			},
+			FileType::Flac
+			| FileType::OggFlac
+			| FileType::Opus
+			| FileType::Vorbis
+			| FileType::Speex => TagType::VorbisComments,
 			FileType::Mp4 => TagType::Mp4Ilst,
 			FileType::Custom(c) => {
 				let resolver = crate::resolve::lookup_resolver(c);
@@ -262,6 +269,7 @@ impl FileType {
 			"opus" => Some(Self::Opus),
 			"flac" => Some(Self::Flac),
 			"ogg" => Some(Self::Vorbis),
+			"oga" => Some(Self::OggFlac),
 			"mp4" | "m4a" | "m4b" | "m4p" | "m4r" | "m4v" | "3gp" => Some(Self::Mp4),
 			"mpc" | "mp+" | "mpp" => Some(Self::Mpc),
 			"spx" => Some(Self::Speex),
@@ -422,6 +430,8 @@ impl FileType {
 					return Some(Self::Opus);
 				} else if &buf[28..36] == b"Speex   " {
 					return Some(Self::Speex);
+				} else if &buf[28..33] == b"\x7FFLAC" {
+					return Some(Self::OggFlac);
 				}
 
 				None

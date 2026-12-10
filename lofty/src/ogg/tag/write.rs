@@ -117,7 +117,7 @@ where
 	Ok(())
 }
 
-fn write_page<W: Write>(
+pub(in crate::ogg) fn write_page<W: Write>(
 	writer: &mut W,
 	mut page: ogg_pager::Page,
 	seq_number: u32,

@@ -14,7 +14,7 @@ use crate::musepack::sv7::{Link, MpcSv7Properties, Profile};
 use crate::musepack::sv8::{EncoderInfo, MpcSv8Properties, ReplayGain, StreamHeader};
 use crate::musepack::{MpcFile, MpcProperties};
 use crate::ogg::{
-	OpusFile, OpusProperties, SpeexFile, SpeexProperties, VorbisFile, VorbisProperties,
+	OggFlacFile, OpusFile, OpusProperties, SpeexFile, SpeexProperties, VorbisFile, VorbisProperties,
 };
 use crate::properties::ChannelMask;
 use crate::wavpack::{WavPackFile, WavPackProperties};
@@ -89,6 +89,16 @@ const FLAC_PROPERTIES: FlacProperties = FlacProperties {
 	duration: Duration::from_millis(1428),
 	overall_bitrate: 321,
 	audio_bitrate: 275,
+	sample_rate: 48000,
+	bit_depth: 16,
+	channels: 2,
+	signature: 164_506_065_180_489_231_127_156_351_872_182_799_315,
+};
+
+const OGG_FLAC_PROPERTIES: FlacProperties = FlacProperties {
+	duration: Duration::from_millis(1428),
+	overall_bitrate: 277,
+	audio_bitrate: 276,
 	sample_rate: 48000,
 	bit_depth: 16,
 	channels: 2,
@@ -480,6 +490,14 @@ fn flac_properties() {
 	assert_eq!(
 		get_properties::<FlacFile>("tests/files/assets/minimal/full_test.flac"),
 		FLAC_PROPERTIES
+	)
+}
+
+#[test_log::test]
+fn ogg_flac_properties() {
+	assert_eq!(
+		get_properties::<OggFlacFile>("tests/files/assets/minimal/full_test.oga"),
+		OGG_FLAC_PROPERTIES
 	)
 }
 

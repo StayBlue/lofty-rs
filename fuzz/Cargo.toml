@@ -80,6 +80,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "oggflacfile_read_from"
+path = "fuzz_targets/oggflacfile_read_from.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "opusfile_read_from"
 path = "fuzz_targets/opusfile_read_from.rs"
 test = false

@@ -39,7 +39,7 @@ impl From<FlacParseError> for FileParseError {
 /// Internal concrete variant of [`FileEncodingError`] for conversions
 #[derive(LoftyError)]
 #[error(message = "failed to write to FLAC file")]
-pub(super) struct FlacEncodingError {
+pub(crate) struct FlacEncodingError {
 	#[error(from(
 		std::io::Error,
 		crate::error::TooMuchDataError,

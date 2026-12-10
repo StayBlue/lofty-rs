@@ -78,7 +78,7 @@ macro_rules! impl_accessor {
 #[tag(
 	description = "Vorbis comments",
 	tag_type = VorbisComments,
-	supported_formats(Flac, Opus, Speex, Vorbis)
+	supported_formats(Flac, OggFlac, Opus, Speex, Vorbis)
 )]
 pub struct VorbisComments {
 	/// An identifier for the encoding software
@@ -742,11 +742,11 @@ where
 	where
 		F: FileLike,
 	{
-		if file.format() == FileType::Flac {
-			return crate::flac::write::write_to_inner(file, self, write_options);
+		match file.format() {
+			FileType::Flac => crate::flac::write::write_to_inner(file, self, write_options),
+			FileType::OggFlac => crate::ogg::flac::write::write_to(file, self, write_options),
+			_ => write::write(file, self, write_options),
 		}
-
-		write::write(file, self, write_options)
 	}
 
 	fn encode(&mut self, write_options: WriteOptions) -> Result<Vec<u8>, Self::EncodingError> {
