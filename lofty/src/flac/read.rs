@@ -7,8 +7,9 @@ use crate::flac::block::{BLOCK_ID_PICTURE, BLOCK_ID_STREAMINFO, BLOCK_ID_VORBIS_
 use crate::flac::error::FlacParseError;
 use crate::id3::v2::read::parse_id3v2;
 use crate::id3::{ID3FindResults, find_id3v2};
+use crate::ogg::tag::VorbisComments;
 use crate::ogg::tag::read::read_comments;
-use crate::picture::Picture;
+use crate::picture::{Picture, PictureInformation};
 
 use std::io::{Read, Seek, SeekFrom};
 
@@ -77,89 +78,17 @@ where
 
 	while !last_block {
 		let block = Block::read(data, |block_type| {
-			(block_type == BLOCK_ID_VORBIS_COMMENTS && parse_options.read_tags)
-				|| (block_type == BLOCK_ID_PICTURE && parse_options.read_cover_art)
+			read_block_content(block_type, parse_options)
 		})?;
 
 		last_block = block.last;
 
-		if block.ty == BLOCK_ID_VORBIS_COMMENTS && parse_options.read_tags {
-			// Vendor string length (4)
-			// Field count (4)
-			const MIN_BLOCK_SIZE: usize = 8;
-
-			log::debug!("Encountered a Vorbis Comments block, parsing");
-
-			// NOTE: According to the spec
-			//
-			// <https://xiph.org/flac/format.html#def_VORBIS_COMMENT>:
-			// "There may be only one VORBIS_COMMENT block in a stream."
-			//
-			// But of course, we can't ever expect any spec compliant inputs, so we just
-			// take whatever happens to be the latest block in the stream. This is safe behavior,
-			// as when writing to a file with multiple tags, we end up removing all `VORBIS_COMMENT`
-			// blocks anyway.
-			if flac_file.vorbis_comments_tag.is_some()
-				&& parse_options.parsing_mode == ParsingMode::Strict
-			{
-				return Err(FlacParseError::message(
-					"file contains multiple `VORBIS_COMMENT` blocks",
-				));
-			}
-
-			if block.content.len() < MIN_BLOCK_SIZE {
-				if parse_options.parsing_mode == ParsingMode::Strict {
-					return Err(NotEnoughDataError::new(Some(MIN_BLOCK_SIZE)).into());
-				}
-
-				log::warn!("VORBIS_COMMENT block too small, ignoring");
-				continue;
-			}
-
-			let vorbis_comments = read_comments(
-				&mut &*block.content,
-				block.content.len() as u64,
-				parse_options,
-			)
-			.map_err(TagParseError::from)?;
-
-			flac_file.vorbis_comments_tag = Some(vorbis_comments);
-			continue;
-		}
-
-		if block.ty == BLOCK_ID_PICTURE && parse_options.read_cover_art {
-			// Picture type (4)
-			// Media type length (4)
-			// Description length (4)
-			// Picture width (4)
-			// Picture height (4)
-			// Color depth (4)
-			// Color count (4)
-			const MIN_BLOCK_SIZE: usize = 28;
-
-			log::debug!("Encountered a FLAC picture block, parsing");
-
-			if block.content.len() < MIN_BLOCK_SIZE {
-				if parse_options.parsing_mode == ParsingMode::Strict {
-					return Err(NotEnoughDataError::new(Some(MIN_BLOCK_SIZE)).into());
-				}
-
-				log::warn!("PICTURE block too small, ignoring");
-				continue;
-			}
-
-			match Picture::from_flac_bytes(&block.content, false, parse_options.parsing_mode) {
-				Ok(picture) => flac_file.pictures.push(picture),
-				Err(e) => {
-					if parse_options.parsing_mode == ParsingMode::Strict {
-						return Err(e.into());
-					}
-
-					log::warn!("Unable to read FLAC picture block, discarding");
-					continue;
-				},
-			}
-		}
+		read_metadata_block(
+			&block,
+			parse_options,
+			&mut flac_file.vorbis_comments_tag,
+			&mut flac_file.pictures,
+		)?;
 	}
 
 	if !parse_options.read_properties {
@@ -183,4 +112,97 @@ where
 		super::properties::read_properties(&mut &*stream_info.content, stream_length, file_length)?;
 
 	Ok(flac_file)
+}
+
+/// Whether a metadata block of `block_type` holds anything [`read_metadata_block`] reads
+pub(crate) fn read_block_content(block_type: u8, parse_options: ParseOptions) -> bool {
+	(block_type == BLOCK_ID_VORBIS_COMMENTS && parse_options.read_tags)
+		|| (block_type == BLOCK_ID_PICTURE && parse_options.read_cover_art)
+}
+
+/// Read the tag or picture of a `VORBIS_COMMENT` or `PICTURE` metadata block
+///
+/// Other blocks are ignored.
+pub(crate) fn read_metadata_block(
+	block: &Block,
+	parse_options: ParseOptions,
+	vorbis_comments_tag: &mut Option<VorbisComments>,
+	pictures: &mut Vec<(Picture, PictureInformation)>,
+) -> Result<(), FlacParseError> {
+	if block.ty == BLOCK_ID_VORBIS_COMMENTS && parse_options.read_tags {
+		// Vendor string length (4)
+		// Field count (4)
+		const MIN_BLOCK_SIZE: usize = 8;
+
+		log::debug!("Encountered a Vorbis Comments block, parsing");
+
+		// NOTE: According to the spec
+		//
+		// <https://xiph.org/flac/format.html#def_VORBIS_COMMENT>:
+		// "There may be only one VORBIS_COMMENT block in a stream."
+		//
+		// But of course, we can't ever expect any spec compliant inputs, so we just
+		// take whatever happens to be the latest block in the stream. This is safe behavior,
+		// as when writing to a file with multiple tags, we end up removing all `VORBIS_COMMENT`
+		// blocks anyway.
+		if vorbis_comments_tag.is_some() && parse_options.parsing_mode == ParsingMode::Strict {
+			return Err(FlacParseError::message(
+				"file contains multiple `VORBIS_COMMENT` blocks",
+			));
+		}
+
+		if block.content.len() < MIN_BLOCK_SIZE {
+			if parse_options.parsing_mode == ParsingMode::Strict {
+				return Err(NotEnoughDataError::new(Some(MIN_BLOCK_SIZE)).into());
+			}
+
+			log::warn!("VORBIS_COMMENT block too small, ignoring");
+			return Ok(());
+		}
+
+		let vorbis_comments = read_comments(
+			&mut &*block.content,
+			block.content.len() as u64,
+			parse_options,
+		)
+		.map_err(TagParseError::from)?;
+
+		*vorbis_comments_tag = Some(vorbis_comments);
+		return Ok(());
+	}
+
+	if block.ty == BLOCK_ID_PICTURE && parse_options.read_cover_art {
+		// Picture type (4)
+		// Media type length (4)
+		// Description length (4)
+		// Picture width (4)
+		// Picture height (4)
+		// Color depth (4)
+		// Color count (4)
+		const MIN_BLOCK_SIZE: usize = 28;
+
+		log::debug!("Encountered a FLAC picture block, parsing");
+
+		if block.content.len() < MIN_BLOCK_SIZE {
+			if parse_options.parsing_mode == ParsingMode::Strict {
+				return Err(NotEnoughDataError::new(Some(MIN_BLOCK_SIZE)).into());
+			}
+
+			log::warn!("PICTURE block too small, ignoring");
+			return Ok(());
+		}
+
+		match Picture::from_flac_bytes(&block.content, false, parse_options.parsing_mode) {
+			Ok(picture) => pictures.push(picture),
+			Err(e) => {
+				if parse_options.parsing_mode == ParsingMode::Strict {
+					return Err(e.into());
+				}
+
+				log::warn!("Unable to read FLAC picture block, discarding");
+			},
+		}
+	}
+
+	Ok(())
 }
