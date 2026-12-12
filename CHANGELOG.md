@@ -17,8 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
             which takes far fewer seeks and read calls, though the frame payloads are now read as well.
   - After the first frame, junk containing an invalid ADTS header no longer fails the read
 
+- **ID3v2**: Nested `CHAP` and `CTOC` frames are skipped when reading and rejected in strict mode and when writing.
+
 ### Fixed
 
+- **ID3v2**: Fixed a stack overflow when reading deeply nested chapter frames.
 - **AAC**: Fixed the bitrate calculation of ADTS frames, which made bitrates ~2.4% too low and durations ~2.4% too long
 - **AAC**: The duration of ADTS files is now calculated from their frame count, rather than estimated from their average frame bitrate
   - The overall bitrate now covers the whole file, as it does for other formats, rather than being the same as the audio bitrate
